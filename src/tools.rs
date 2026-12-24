@@ -70,7 +70,8 @@ impl Workspace {
             }
             if let Ok(short) = p.strip_prefix(&self.root) {
                 let kind = if p.is_dir() { "/" } else { "" };
-                lines.push(format!("{}{}", short.display(), kind));
+                let rel_path = short.to_string_lossy().replace('\\', "/");
+                lines.push(format!("{rel_path}{kind}"));
                 if lines.len() >= MAX_LIST_ENTRIES {
                     lines.push(format!("... (truncated at {} entries)", MAX_LIST_ENTRIES));
                     break;
