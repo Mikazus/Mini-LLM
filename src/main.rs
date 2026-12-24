@@ -1,5 +1,6 @@
 mod agent;
 mod config;
+mod gguf_meta;
 mod llm;
 mod metrics;
 mod protocol;
@@ -7,8 +8,9 @@ mod server;
 mod tools;
 
 use crate::agent::{ChatMessage, format_chatml, run_agent};
-use crate::config::{AppConfig, detect_gpu, discover_gguf_models, plan_vram};
-use crate::llm::{EngineConfig, LlmHandle};
+use crate::config::{AppConfig, detect_gpu, discover_gguf_models_in, plan_vram};
+use crate::gguf_meta::scan_model_dirs;
+use crate::llm::{EngineConfig, LlmHandle, SpecMode};
 use crate::tools::Workspace;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
@@ -31,19 +33,21 @@ struct Cli {
 enum Commands {
     /// Inspect GPU VRAM, CUDA visibility, and local .gguf models
     Doctor,
+    /// Scan configured model directories and show GGUF header metadata
+    Models,
     /// Save default model path and auto-tuned settings into config.json
     Init {
         #[arg(long)]
         model: PathBuf,
     },
-    /// Interactive streaming chat with live prefix-cache telemetry
+    /// Interactive streaming chat with live prefix-cache telemetry and slash commands
     Chat {
         #[arg(long)]
         model: Option<PathBuf>,
         #[arg(long)]
         n_ctx: Option<u32>,
     },
-    /// Autonomous sandboxed coding agent using GBNF-constrained tool calls
+    /// Autonomous sandboxed coding agent using unconstrained-first + GBNF retry tool calls
     Agent {
         #[arg(long)]
         task: String,
@@ -56,7 +60,7 @@ enum Commands {
         #[arg(long)]
         max_steps: Option<usize>,
     },
-    /// Expose OpenAI-compatible localhost HTTP/SSE API
+    /// Expose OpenAI-compatible localhost HTTP/SSE API + /api/models hot-swap routes
     Serve {
         #[arg(long)]
         model: Option<PathBuf>,
@@ -79,9 +83,10 @@ fn resolve_engine_cfg(
     ctx_opt: Option<u32>,
 ) -> Result<(EngineConfig, AppConfig)> {
     let cfg = AppConfig::load();
+    let dirs = cfg.effective_model_dirs();
     let model_path = model_opt
         .or_else(|| cfg.model_path.clone())
-        .or_else(|| discover_gguf_models().into_iter().next())
+        .or_else(|| discover_gguf_models_in(&dirs).into_iter().next())
         .ok_or_else(|| {
             anyhow::anyhow!("No model provided. Run `mini-llm init --model <path.gguf>`.")
         })?;
@@ -98,11 +103,40 @@ fn resolve_engine_cfg(
     Ok((engine, cfg))
 }
 
+fn print_models_table(dirs: &[PathBuf]) {
+    let models = scan_model_dirs(dirs);
+    if models.is_empty() {
+        println!("No .gguf models found in:");
+        for d in dirs {
+            println!("  - {}", d.display());
+        }
+        return;
+    }
+    println!("| # | Model | Arch | Quant | Size | Ctx | 6GB Fit |");
+    println!("| ---: | :--- | :--- | :--- | ---: | ---: | :--- |");
+    for (idx, m) in models.iter().enumerate() {
+        println!(
+            "| {} | {} | {} | {} | {:.2} GiB | {} | {} |",
+            idx + 1,
+            m.id,
+            m.architecture.as_deref().unwrap_or("?"),
+            m.quant.as_deref().unwrap_or("?"),
+            m.size_gib(),
+            m.context_length
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".to_string()),
+            if m.fits_6gb_vram { "yes" } else { "tight" },
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Commands::Doctor => {
+            let cfg = AppConfig::load();
+            let dirs = cfg.effective_model_dirs();
             println!("mini-llm v{}", env!("CARGO_PKG_VERSION"));
             match detect_gpu() {
                 Some(g) => println!(
@@ -111,9 +145,9 @@ async fn main() -> Result<()> {
                 ),
                 None => println!("GPU: none detected (nvidia-smi unavailable)"),
             }
-            let models = discover_gguf_models();
+            let models = discover_gguf_models_in(&dirs);
             if models.is_empty() {
-                println!("Models: none found in standard folders (~/.lmstudio/models, ~/models).");
+                println!("Models: none found in configured folders.");
             } else {
                 println!("Models detected ({}):", models.len());
                 let gpu = detect_gpu();
@@ -132,6 +166,10 @@ async fn main() -> Result<()> {
             }
             println!("Config path: {}", config::default_config_path().display());
         }
+        Commands::Models => {
+            let cfg = AppConfig::load();
+            print_models_table(&cfg.effective_model_dirs());
+        }
         Commands::Init { model } => {
             let gpu = detect_gpu();
             let plan = plan_vram(&model, gpu.as_ref())?;
@@ -146,14 +184,18 @@ async fn main() -> Result<()> {
             println!("Saved config to {}\n{}", saved.display(), plan.note);
         }
         Commands::Chat { model, n_ctx } => {
-            let (engine, _) = resolve_engine_cfg(model, n_ctx)?;
+            let (engine, cfg) = resolve_engine_cfg(model, n_ctx)?;
+            let model_dirs = cfg.effective_model_dirs();
             let llm = LlmHandle::spawn(engine);
             let mut history = vec![ChatMessage {
                 role: "system",
                 content: "You are a concise, accurate software engineering assistant.".into(),
             }];
             let stdin = io::stdin();
-            println!("Type a prompt (empty line or Ctrl+C to quit).");
+            println!(
+                "Loaded: {} (type /help for commands, empty line or Ctrl+C to quit).",
+                llm.model_name()
+            );
             loop {
                 print!("\n> ");
                 io::stdout().flush()?;
@@ -161,9 +203,84 @@ async fn main() -> Result<()> {
                 if stdin.lock().read_line(&mut line)? == 0 || line.trim().is_empty() {
                     break;
                 }
+                let input = line.trim();
+
+                if input.starts_with('/') {
+                    match input {
+                        "/help" => {
+                            println!(
+                                "Commands: /models, /load <#|path>, /unload, /clear, /spec on|off"
+                            );
+                        }
+                        "/models" => {
+                            print_models_table(&model_dirs);
+                        }
+                        "/clear" => {
+                            llm.clear_cache().await?;
+                            history.truncate(1);
+                            println!("Cleared KV cache and chat history.");
+                        }
+                        "/unload" => {
+                            llm.unload_model().await?;
+                            println!("Unloaded active model and freed VRAM.");
+                        }
+                        "/spec on" => {
+                            llm.set_spec_mode(SpecMode::default()).await?;
+                            println!(
+                                "Speculative decoding enabled (N-gram min_match=3, max_draft=5)."
+                            );
+                        }
+                        "/spec off" => {
+                            llm.set_spec_mode(SpecMode::Off).await?;
+                            println!("Speculative decoding disabled.");
+                        }
+                        _ if input.starts_with("/load ") => {
+                            let target = input.trim_start_matches("/load ").trim();
+                            let path = if let Ok(idx) = target.parse::<usize>() {
+                                let models = scan_model_dirs(&model_dirs);
+                                idx.checked_sub(1)
+                                    .and_then(|i| models.get(i))
+                                    .map(|m| m.path.clone())
+                            } else {
+                                Some(PathBuf::from(target))
+                            };
+                            match path {
+                                Some(p) => {
+                                    let gpu = detect_gpu();
+                                    match plan_vram(&p, gpu.as_ref()) {
+                                        Ok(plan) => {
+                                            let next_cfg = EngineConfig {
+                                                model_path: p,
+                                                n_ctx: n_ctx.unwrap_or(plan.recommended_ctx),
+                                                n_batch: plan.recommended_batch,
+                                                use_q8_kv: plan.use_q8_kv,
+                                                temperature: cfg.temperature,
+                                            };
+                                            match llm.load_model(next_cfg).await {
+                                                Ok(info) => {
+                                                    history.truncate(1);
+                                                    println!(
+                                                        "Hot-swapped to {} (n_ctx={}, Q8_KV={}).",
+                                                        info.model_name, info.n_ctx, info.use_q8_kv
+                                                    );
+                                                }
+                                                Err(e) => println!("Load failed: {e}"),
+                                            }
+                                        }
+                                        Err(e) => println!("VRAM plan failed: {e}"),
+                                    }
+                                }
+                                None => println!("Model index out of range. Run /models first."),
+                            }
+                        }
+                        _ => println!("Unknown command. Type /help."),
+                    }
+                    continue;
+                }
+
                 history.push(ChatMessage {
                     role: "user",
-                    content: line.trim().into(),
+                    content: input.into(),
                 });
                 let prompt = format_chatml(&history);
                 let (mut rx, done_rx) = llm.generate(prompt, 512, None).await?;
@@ -195,9 +312,9 @@ async fn main() -> Result<()> {
             run_agent(&llm, &ws, &task, max_steps.unwrap_or(cfg.max_steps), n_ctx).await?;
         }
         Commands::Serve { model, bind } => {
-            let (engine, _) = resolve_engine_cfg(model, None)?;
+            let (engine, cfg) = resolve_engine_cfg(model, None)?;
             let llm = LlmHandle::spawn(engine);
-            server::serve(llm, bind).await?;
+            server::serve_with_dirs(llm, bind, cfg.effective_model_dirs()).await?;
         }
         Commands::Bench {
             model,

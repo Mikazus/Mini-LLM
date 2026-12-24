@@ -26,6 +26,8 @@ pub struct VramPlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model_path: Option<PathBuf>,
+    #[serde(default)]
+    pub model_dirs: Vec<PathBuf>,
     pub n_ctx: u32,
     pub n_batch: u32,
     pub use_q8_kv: bool,
@@ -37,6 +39,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             model_path: None,
+            model_dirs: default_model_dirs(),
             n_ctx: 8192,
             n_batch: 512,
             use_q8_kv: true,
@@ -44,6 +47,16 @@ impl Default for AppConfig {
             temperature: 0.1,
         }
     }
+}
+
+pub fn default_model_dirs() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let p = PathBuf::from(profile);
+        roots.push(p.join(".lmstudio").join("models"));
+        roots.push(p.join("models"));
+    }
+    roots
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -76,6 +89,17 @@ impl AppConfig {
         let body = serde_json::to_string_pretty(self)?;
         fs::write(&path, body).with_context(|| format!("failed writing {}", path.display()))?;
         Ok(path)
+    }
+
+    /// Returns user-configured `model_dirs` merged with standard defaults (deduplicated).
+    pub fn effective_model_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = self.model_dirs.clone();
+        for d in default_model_dirs() {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        dirs
     }
 }
 
@@ -175,28 +199,32 @@ pub fn plan_vram(model_path: &Path, gpu: Option<&GpuInfo>) -> Result<VramPlan> {
 }
 
 pub fn discover_gguf_models() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(profile) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let p = PathBuf::from(profile);
-        roots.push(p.join(".lmstudio").join("models"));
-        roots.push(p.join("models"));
-    }
+    discover_gguf_models_in(&default_model_dirs())
+}
+
+pub fn discover_gguf_models_in(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for root in roots {
         if !root.exists() {
             continue;
         }
-        for entry in ignore::WalkBuilder::new(&root)
+        for entry in ignore::WalkBuilder::new(root)
             .hidden(false)
             .build()
             .flatten()
         {
             let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("gguf") {
+            if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+            {
                 found.push(path.to_path_buf());
             }
         }
     }
     found.sort();
+    found.dedup();
     found
 }
