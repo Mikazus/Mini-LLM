@@ -6,11 +6,11 @@ mod protocol;
 mod server;
 mod tools;
 
-use crate::agent::{format_chatml, run_agent, ChatMessage};
-use crate::config::{detect_gpu, discover_gguf_models, plan_vram, AppConfig};
+use crate::agent::{ChatMessage, format_chatml, run_agent};
+use crate::config::{AppConfig, detect_gpu, discover_gguf_models, plan_vram};
 use crate::llm::{EngineConfig, LlmHandle};
 use crate::tools::Workspace;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, Write};
 use std::net::SocketAddr;

@@ -1,6 +1,6 @@
 use crate::llm::LlmHandle;
 use crate::metrics::GenStats;
-use crate::protocol::{AgentAction, AGENT_ACTION_GBNF, TOOL_SYSTEM_PROMPT};
+use crate::protocol::{AGENT_ACTION_GBNF, AgentAction, TOOL_SYSTEM_PROMPT};
 use crate::tools::Workspace;
 use anyhow::Result;
 

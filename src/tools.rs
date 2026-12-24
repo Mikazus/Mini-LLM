@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use ignore::WalkBuilder;
 use regex::Regex;
 use std::fs;
@@ -267,9 +267,10 @@ mod tests {
     fn blocks_path_traversal() {
         let (dir, ws) = temp_workspace("traversal");
         assert!(ws.resolve_safe_path("../outside.txt").is_err());
-        assert!(ws
-            .resolve_safe_path("C:\\Windows\\System32\\cmd.exe")
-            .is_err());
+        assert!(
+            ws.resolve_safe_path("C:\\Windows\\System32\\cmd.exe")
+                .is_err()
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
