@@ -1,0 +1,32 @@
+[features]
+default = []
+mock = []
+
+[package]
+name = "mini-llm"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[dependencies]
+# Engine llama.cpp dengan akselerasi CUDA
+llama-cpp-2 = { version = "0.1", features = ["cuda"] }
+# Decoder UTF-8 streaming (pengganti token_to_str yang sudah deprecated)
+encoding_rs = "0.8"
+# Error handling praktis untuk pemula
+anyhow = "1"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "process", "time", "signal", "io-std"] }
+tokio-stream = "0.1.19"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+regex = "1.13.2"
+ignore = "0.4.35"
+clap = { version = "4.6.10", features = ["derive"] }
+axum = "0.8.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

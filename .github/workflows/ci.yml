@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy (mock backend, no CUDA required)
+        run: cargo clippy --no-default-features --features mock --all-targets -- -D warnings
+      - name: Run tests (mock backend, no CUDA required)
+        run: cargo test --no-default-features --features mock

@@ -1,0 +1,10 @@
+/target/
+/dist/
+/Output/
+*.gguf
+*.exe
+*.dll
+*.zip
+*.log
+*.jsonl
+.env
