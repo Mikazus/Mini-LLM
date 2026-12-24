@@ -1,16 +1,17 @@
 [features]
-default = []
+default = ["cuda"]
+cuda = ["dep:llama-cpp-2"]
 mock = []
 
 [package]
 name = "mini-llm"
 version = "0.1.0"
-edition = "2026"
+edition = "2024"
 license = "MIT"
 
 [dependencies]
 # Engine llama.cpp dengan akselerasi CUDA
-llama-cpp-2 = { version = "0.1", features = ["cuda"] }
+llama-cpp-2 = { version = "=0.1.161", optional = true, features = ["cuda"] }
 # Decoder UTF-8 streaming (pengganti token_to_str yang sudah deprecated)
 encoding_rs = "0.8"
 # Error handling praktis untuk pemula
